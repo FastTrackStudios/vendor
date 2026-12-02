@@ -20,6 +20,9 @@ FTS changes, carried across upgrades:
   cleared) and `compositionend` (the committed text) instead of being
   dropped, so a focusable element that does its own editing (with the FTS
   Blitz fork's `inputmode` IME opt-in) can compose. Not upstream.
+- The wheel's `delta()` is the DOM's convention (positive down and right):
+  Blitz carries winit's (positive up and left), which every handler written
+  for the web read backwards on real hardware. Not upstream.
 - Queued mounted events skip an element removed before delivery
   (`try_element_to_node_id`): upstream now clears a removed element's
   mapping, so its `element_to_node_id` would panic there.

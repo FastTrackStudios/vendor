@@ -660,13 +660,17 @@ impl HasWheelData for NativeWheelData {
         self as &dyn Any
     }
 
+    /// FTS: in the DOM's convention (positive is down and right), as a
+    /// handler written for the web reads it. Blitz carries winit's
+    /// (positive is up and left: the content moving toward the reader), so
+    /// it is turned here, once, for every handler.
     fn delta(&self) -> WheelDelta {
         match self.0.delta {
             BlitzWheelDelta::Lines(x, y) => {
-                dioxus_html::geometry::WheelDelta::Lines(Vector3D::new(x, y, 0.0))
+                dioxus_html::geometry::WheelDelta::Lines(Vector3D::new(-x, -y, 0.0))
             }
             BlitzWheelDelta::Pixels(x, y) => {
-                dioxus_html::geometry::WheelDelta::Pixels(Vector3D::new(x, y, 0.0))
+                dioxus_html::geometry::WheelDelta::Pixels(Vector3D::new(-x, -y, 0.0))
             }
         }
     }
