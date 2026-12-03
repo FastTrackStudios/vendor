@@ -14,6 +14,9 @@ pub struct VelloImageRenderer {
     texture_handles: FxHashMap<ResourceId, ImageData>,
     /// FTS: a host's drawing over vello's ([`crate::PostPass`]).
     post_pass: Option<crate::PostPass>,
+    /// FTS: what a frame starts from (a window's own base colour, for a
+    /// frame that matches it); transparent by default.
+    base_color: vello::peniko::Color,
 }
 
 impl VelloImageRenderer {
@@ -56,6 +59,7 @@ impl VelloImageRenderer {
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
             post_pass: None,
+            base_color: vello::peniko::Color::TRANSPARENT,
         }
     }
 
@@ -79,7 +83,7 @@ impl VelloImageRenderer {
                 self.buffer_renderer.queue(),
                 &self.scene,
                 &target,
-                &vello::RenderParams { base_color: vello::peniko::Color::TRANSPARENT, width: size.width, height: size.height, antialiasing_method: vello::AaConfig::Area },
+                &vello::RenderParams { base_color: self.base_color, width: size.width, height: size.height, antialiasing_method: vello::AaConfig::Area },
             )
             .expect("Got non-Send/Sync error from rendering");
         if let Some(pass) = &mut self.post_pass {
@@ -87,6 +91,12 @@ impl VelloImageRenderer {
         }
         let _ = self.buffer_renderer.device().poll(wgpu::PollType::wait_indefinitely());
         self.scene.reset();
+    }
+
+    /// FTS: start each frame from `color` (a window's base colour: a frame
+    /// drawn off screen that matches the window's).
+    pub fn set_base_color(&mut self, color: vello::peniko::Color) {
+        self.base_color = color;
     }
 
     /// FTS: draw `pass` over vello's drawing each frame from now on, before
@@ -151,7 +161,7 @@ impl ImageRenderer for VelloImageRenderer {
                 &self.scene,
                 &target,
                 &vello::RenderParams {
-                    base_color: vello::peniko::Color::TRANSPARENT,
+                    base_color: self.base_color,
                     width: size.width,
                     height: size.height,
                     antialiasing_method: vello::AaConfig::Area,
