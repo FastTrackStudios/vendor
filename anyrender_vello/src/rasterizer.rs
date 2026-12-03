@@ -59,6 +59,8 @@ pub struct Rasterizer {
     textures: FxHashMap<ResourceId, ImageData>,
     target: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>,
     scene: vello::Scene,
+    /// FTS: the widget's own GPU drawing over vello's ([`crate::PostPass`]).
+    post_pass: Option<crate::PostPass>,
 }
 
 impl Rasterizer {
@@ -82,7 +84,14 @@ impl Rasterizer {
             textures: FxHashMap::default(),
             target: None,
             scene: vello::Scene::new(),
+            post_pass: None,
         })
+    }
+
+    /// FTS: draw `pass` into the texture after vello's drawing each render
+    /// from now on ([`crate::PostPass`]): a widget's instanced primitives.
+    pub fn set_post_pass(&mut self, pass: Option<crate::PostPass>) {
+        self.post_pass = pass;
     }
 
     /// Render `scene` into the texture, `size` device pixels; the texture,
@@ -111,7 +120,9 @@ impl Rasterizer {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
+                        | wgpu::TextureUsages::COPY_SRC
+                        // FTS: a widget's post pass draws into it too.
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -146,6 +157,10 @@ impl Rasterizer {
         );
         self.scene.reset();
         rendered.ok()?;
+        drop(renderer);
+        if let Some(pass) = &mut self.post_pass {
+            pass(&self.device_handle.device, &self.device_handle.queue, view, wgpu::TextureFormat::Rgba8Unorm, size);
+        }
         Some((texture.clone(), fresh))
     }
 }
