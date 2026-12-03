@@ -12,6 +12,8 @@ pub struct VelloImageRenderer {
     vello_renderer: VelloRenderer,
     scene: VelloScene,
     texture_handles: FxHashMap<ResourceId, ImageData>,
+    /// FTS: a host's drawing over vello's ([`crate::PostPass`]).
+    post_pass: Option<crate::PostPass>,
 }
 
 impl VelloImageRenderer {
@@ -31,7 +33,8 @@ impl VelloImageRenderer {
             pollster::block_on(context.create_buffer_renderer(BufferRendererConfig {
                 width,
                 height,
-                usage: TextureUsages::STORAGE_BINDING,
+                // FTS: a host's pass draws into it too.
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT,
             }))
             .expect("No compatible device found");
 
@@ -52,7 +55,44 @@ impl VelloImageRenderer {
             vello_renderer,
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
+            post_pass: None,
         }
+    }
+
+    /// FTS: a frame drawn and rendered, `pass`'s drawing over it, nothing
+    /// read back, and waited for until the GPU has finished it: a window's
+    /// frame but for its presenting (a benchmark's frame, whatever is on
+    /// the screen).
+    pub fn render_unread<F: FnOnce(&mut VelloScenePainter<'_, '_>)>(&mut self, draw_fn: F) {
+        draw_fn(&mut VelloScenePainter {
+            inner: &mut self.scene,
+            renderer: Some(&mut self.vello_renderer),
+            device_handle: Some(&self.buffer_renderer.device_handle),
+            texture_handles: Some(&mut self.texture_handles),
+            texture_views: None,
+        });
+        let size = self.buffer_renderer.size();
+        let target = self.buffer_renderer.target_texture_view();
+        self.vello_renderer
+            .render_to_texture(
+                self.buffer_renderer.device(),
+                self.buffer_renderer.queue(),
+                &self.scene,
+                &target,
+                &vello::RenderParams { base_color: vello::peniko::Color::TRANSPARENT, width: size.width, height: size.height, antialiasing_method: vello::AaConfig::Area },
+            )
+            .expect("Got non-Send/Sync error from rendering");
+        if let Some(pass) = &mut self.post_pass {
+            pass(self.buffer_renderer.device(), self.buffer_renderer.queue(), &target, wgpu::TextureFormat::Rgba8Unorm, (size.width, size.height));
+        }
+        let _ = self.buffer_renderer.device().poll(wgpu::PollType::wait_indefinitely());
+        self.scene.reset();
+    }
+
+    /// FTS: draw `pass` over vello's drawing each frame from now on, before
+    /// it's read back ([`crate::PostPass`]); none stops it.
+    pub fn set_post_pass(&mut self, pass: Option<crate::PostPass>) {
+        self.post_pass = pass;
     }
 }
 
@@ -103,12 +143,13 @@ impl ImageRenderer for VelloImageRenderer {
         }
 
         let size = self.buffer_renderer.size();
+        let target = self.buffer_renderer.target_texture_view();
         self.vello_renderer
             .render_to_texture(
                 self.buffer_renderer.device(),
                 self.buffer_renderer.queue(),
                 &self.scene,
-                &self.buffer_renderer.target_texture_view(),
+                &target,
                 &vello::RenderParams {
                     base_color: vello::peniko::Color::TRANSPARENT,
                     width: size.width,
@@ -117,6 +158,9 @@ impl ImageRenderer for VelloImageRenderer {
                 },
             )
             .expect("Got non-Send/Sync error from rendering");
+        if let Some(pass) = &mut self.post_pass {
+            pass(self.buffer_renderer.device(), self.buffer_renderer.queue(), &target, wgpu::TextureFormat::Rgba8Unorm, (size.width, size.height));
+        }
 
         self.buffer_renderer.copy_texture_to_buffer(cpu_buffer);
 
