@@ -185,6 +185,12 @@ fn base_color_from_env() -> Option<Color> {
     Some(Color::from_rgb8(ch(0)?, ch(2)?, ch(4)?))
 }
 
+/// FTS: a host's own GPU drawing over vello's, each frame: the device, the
+/// queue, the frame's texture (vello's drawing in it), its format and size.
+/// Drawn after vello and before the frame is composited and shown (an
+/// arrangement's items drawn instanced over the page vello drew).
+pub type PostPass = Box<dyn FnMut(&wgpu::Device, &wgpu::Queue, &wgpu::TextureView, wgpu::TextureFormat, (u32, u32))>;
+
 pub struct VelloWindowRenderer {
     // The fields MUST be in this order, so that the surface is dropped before the window
     // Window is cached even when suspended so that it can be reused when the app is resumed after being suspended
@@ -199,12 +205,20 @@ pub struct VelloWindowRenderer {
     texture_handles: FxHashMap<ResourceId, ImageData>,
     /// FTS: the same textures, viewable, for compositing them as layers.
     texture_views: FxHashMap<ResourceId, wgpu::TextureView>,
+    /// FTS: the host's drawing over vello's ([`PostPass`]).
+    post_pass: Option<PostPass>,
 }
 
 impl VelloWindowRenderer {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::with_options(VelloRendererOptions::default())
+    }
+
+    /// FTS: draw `pass` over vello's drawing each frame from now on
+    /// ([`PostPass`]); none stops it.
+    pub fn set_post_pass(&mut self, pass: Option<PostPass>) {
+        self.post_pass = pass;
     }
 
     pub fn with_options(config: impl Into<VelloRendererOptions>) -> Self {
@@ -217,6 +231,7 @@ impl VelloWindowRenderer {
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
             texture_views: FxHashMap::default(),
+            post_pass: None,
         }
     }
 
@@ -561,6 +576,10 @@ impl WindowRenderer for VelloWindowRenderer {
                 )
                 .expect("failed to render to texture");
             timer.record_time("render");
+            if let Some(pass) = &mut self.post_pass {
+                pass(render_surface.device(), render_surface.queue(), &base, crate::compositor::FORMAT, size);
+                timer.record_time("post pass");
+            }
 
             // Empty the Vello scene (memory optimisation)
             self.scene.reset();

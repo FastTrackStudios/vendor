@@ -12,9 +12,9 @@ mod window_renderer;
 pub use image_renderer::VelloImageRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rasterizer::Rasterizer;
-pub use scene::VelloScenePainter;
+pub use scene::{VelloScenePainter, encode_shared};
 pub use wgpu_context::DeviceHandle;
-pub use window_renderer::{VelloRendererOptions, VelloWindowRenderer};
+pub use window_renderer::{PostPass, VelloRendererOptions, VelloWindowRenderer};
 
 pub use wgpu;
 

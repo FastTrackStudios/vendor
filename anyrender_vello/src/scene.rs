@@ -73,9 +73,93 @@ impl VelloScenePainter<'_, '_> {
     }
 }
 
+/// FTS: whether a recording can be encoded once and its encoding appended
+/// from then on: it paints no texture resource or custom paint (those are
+/// looked up anew each frame).
+fn encodable(commands: &[anyrender::recording::RenderCommand]) -> bool {
+    use anyrender::recording::RenderCommand;
+    let plain = |paint: &Paint| !matches!(paint, Paint::Resource(_) | Paint::Custom(_));
+    commands.iter().all(|command| match command {
+        RenderCommand::Fill(fill) => plain(&fill.brush),
+        RenderCommand::Stroke(stroke) => plain(&stroke.brush),
+        RenderCommand::GlyphRun(run) => plain(&run.brush),
+        _ => true,
+    })
+}
+
+/// FTS: how few commands a shared recording has before it's replayed rather
+/// than kept encoded (appending an encoding costs about what encoding a few
+/// commands does).
+const ENCODED_MIN_COMMANDS: usize = 4;
+
+/// FTS: each shared recording's vello encoding, by the recording (kept while
+/// it lives): a recording drawn again (a retained layer, a chunk of a
+/// timeline) is appended from its encoding, a copy, not encoded again. One
+/// for every thread: a thread that records can encode too ([`encode_shared`]).
+#[derive(Default)]
+struct Encodings {
+    by: FxHashMap<usize, (std::sync::Weak<Vec<anyrender::recording::RenderCommand>>, Arc<vello::Scene>)>,
+    /// How many there were after the last sweep for recordings gone.
+    swept: usize,
+}
+
+static ENCODINGS: std::sync::LazyLock<std::sync::Mutex<Encodings>> = std::sync::LazyLock::new(Default::default);
+
+fn encodings() -> std::sync::MutexGuard<'static, Encodings> {
+    ENCODINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// FTS: `commands`' encoding, kept or made now and kept.
+fn encoding_of(commands: &Arc<Vec<anyrender::recording::RenderCommand>>) -> Arc<vello::Scene> {
+    let key = Arc::as_ptr(commands) as usize;
+    let fresh = |encodings: &Encodings| {
+        encodings.by.get(&key).filter(|(weak, _)| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(commands)) && weak.strong_count() > 0).map(|(_, scene)| scene.clone())
+    };
+    if let Some(scene) = fresh(&encodings()) {
+        return scene;
+    }
+    // Encoded outside the lock: other threads encode theirs meanwhile.
+    let mut scene = vello::Scene::new();
+    let mut painter = VelloScenePainter::new(&mut scene);
+    for command in commands.iter() {
+        painter.replay_command(command, Affine::IDENTITY);
+    }
+    let scene = Arc::new(scene);
+    let mut encodings = encodings();
+    encodings.by.insert(key, (Arc::downgrade(commands), scene.clone()));
+    // Every so often, the encodings of recordings gone dropped.
+    if encodings.by.len() > 2 * encodings.swept.max(1024) {
+        encodings.by.retain(|_, (weak, _)| weak.strong_count() > 0);
+        encodings.swept = encodings.by.len();
+    }
+    scene
+}
+
+/// FTS: encode a shared recording for vello now, on any thread (one that
+/// recorded it), so the frame that first draws it only appends it. A
+/// recording vello can't keep encoded is left to be drawn as it is.
+pub fn encode_shared(commands: &Arc<Vec<anyrender::recording::RenderCommand>>) {
+    if commands.len() >= ENCODED_MIN_COMMANDS && encodable(commands) {
+        encoding_of(commands);
+    }
+}
+
 impl PaintScene for VelloScenePainter<'_, '_> {
     fn reset(&mut self) {
         self.inner.reset();
+    }
+
+    /// FTS: a shared recording encoded once, the first time it's drawn, and
+    /// its encoding appended at `transform` each time after.
+    fn append_shared(&mut self, commands: &Arc<Vec<anyrender::recording::RenderCommand>>, transform: Affine) {
+        if commands.len() < ENCODED_MIN_COMMANDS || !encodable(commands) {
+            for command in commands.iter() {
+                self.replay_command(command, transform);
+            }
+            return;
+        }
+        let scene = encoding_of(commands);
+        self.inner.append(&scene, Some(transform));
     }
 
     fn push_layer(
