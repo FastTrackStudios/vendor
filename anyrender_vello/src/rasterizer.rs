@@ -9,10 +9,11 @@
 //! (a shader's output) with the rasterizer, which hands vello them.
 //!
 //! One vello renderer per device is shared by every rasterizer on the
-//! thread (a renderer's pipelines and buffers are not small).
+//! thread (a renderer's pipelines and buffers are not small): per device
+//! of each instance, as each window has its own.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use anyrender::{PaintScene, RegisterResourceErrorKind, RenderContext, ResourceId};
 use kurbo::Affine;
@@ -23,20 +24,36 @@ use wgpu_context::DeviceHandle;
 
 use crate::VelloScenePainter;
 
+/// A renderer shared by the rasterizers of one device: the instance and the
+/// device it was made on, and the renderer while any rasterizer holds it.
+type Shared = (wgpu::Instance, wgpu::Device, Weak<RefCell<VelloRenderer>>);
+
 thread_local! {
-    static SHARED: RefCell<Option<(wgpu::Device, Rc<RefCell<VelloRenderer>>)>> = const { RefCell::new(None) };
+    static SHARED: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
 }
 
-fn shared_renderer(device: &wgpu::Device) -> Option<Rc<RefCell<VelloRenderer>>> {
-    SHARED.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if let Some((d, r)) = slot.as_ref()
-            && d == device
-        {
-            return Some(Rc::clone(r));
+/// FTS: the vello renderer for `handle`'s device, made the first time.
+///
+/// Keyed by the instance as well as the device: wgpu compares devices by
+/// their id, which is only unique inside one instance, and each window
+/// makes an instance of its own (`WGPUContext`). Keyed by the device
+/// alone, a second window's rasterizers got the first window's renderer,
+/// and rendering with it panicked in wgpu ("Cannot get non-existent
+/// resource BufferId(1,1)") the first frame both windows drew.
+fn shared_renderer(handle: &DeviceHandle) -> Option<Rc<RefCell<VelloRenderer>>> {
+    SHARED.with(|shared| {
+        let mut shared = shared.borrow_mut();
+        // A window gone: its renderer went with its last rasterizer.
+        shared.retain(|(_, _, renderer)| renderer.strong_count() > 0);
+        let found = shared
+            .iter()
+            .find(|(instance, device, _)| *instance == handle.instance && *device == handle.device)
+            .and_then(|(_, _, renderer)| renderer.upgrade());
+        if found.is_some() {
+            return found;
         }
         let renderer = VelloRenderer::new(
-            device,
+            &handle.device,
             RendererOptions {
                 use_cpu: false,
                 antialiasing_support: AaSupport::area_only(),
@@ -45,9 +62,9 @@ fn shared_renderer(device: &wgpu::Device) -> Option<Rc<RefCell<VelloRenderer>>> 
             },
         )
         .ok()?;
-        let r = Rc::new(RefCell::new(renderer));
-        *slot = Some((device.clone(), Rc::clone(&r)));
-        Some(r)
+        let renderer = Rc::new(RefCell::new(renderer));
+        shared.push((handle.instance.clone(), handle.device.clone(), Rc::downgrade(&renderer)));
+        Some(renderer)
     })
 }
 
@@ -77,7 +94,7 @@ impl Rasterizer {
         if !device_handle.adapter.get_downlevel_capabilities().flags.contains(indirect) {
             return None;
         }
-        let renderer = shared_renderer(&device_handle.device)?;
+        let renderer = shared_renderer(&device_handle)?;
         Some(Self {
             device_handle,
             renderer,
