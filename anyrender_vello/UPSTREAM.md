@@ -71,3 +71,14 @@ colour from `ANYRENDER_BASE_COLOR=#rrggbb` (upstream: white), and so does
 (`VelloRendererOptions::new()` is `const` upstream and stays white). It is what
 shows wherever the page paints nothing — on iOS, the safe-area strips
 outside Blitz's viewport. Signal's iOS app sets its dark ground there.
+
+## Frame grab (app-shell's shots)
+
+`FrameGrab` (`src/window_renderer.rs`, `FTS: a look at the next frame`): a
+`Box<dyn FnOnce(&wgpu::Device, &wgpu::Queue, &wgpu::Texture)>` registered
+through `RenderContext::try_register_custom_resource` is called once with the
+next frame's final target (vello's page and the compositor's layers in it),
+before the blit to the surface and the present. app-shell-native's shots read
+it back so `studio look` gets the presented frame, GPU widgets included.
+Nothing runs on a frame nobody asked for. Same hook as app-shell's
+`patches/anyrender_vello` (FastTrackStudios/app-shell `b6b6b07f`).

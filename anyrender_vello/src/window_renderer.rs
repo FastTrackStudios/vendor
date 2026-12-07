@@ -191,6 +191,16 @@ fn base_color_from_env() -> Option<Color> {
 /// arrangement's items drawn instanced over the page vello drew).
 pub type PostPass = Box<dyn FnMut(&wgpu::Device, &wgpu::Queue, &wgpu::TextureView, wgpu::TextureFormat, (u32, u32))>;
 
+/// FTS: a look at the next frame (app-shell's shots). Registered as a
+/// custom resource (`RenderContext::try_register_custom_resource(Box::new(grab))`,
+/// which dioxus-native's renderer forwards); called once, on the thread
+/// that renders, with the device, the queue and the frame's final target:
+/// vello's page and the compositor's layers in it, before it is blitted to
+/// the surface and presented. Unregistering its id first drops it. Spelled
+/// with std and wgpu types only, so app-shell names the same type without
+/// depending on this fork (`app_shell_native::shot::FrameGrab`).
+pub type FrameGrab = Box<dyn FnOnce(&wgpu::Device, &wgpu::Queue, &wgpu::Texture)>;
+
 pub struct VelloWindowRenderer {
     // The fields MUST be in this order, so that the surface is dropped before the window
     // Window is cached even when suspended so that it can be reused when the app is resumed after being suspended
@@ -207,6 +217,9 @@ pub struct VelloWindowRenderer {
     texture_views: FxHashMap<ResourceId, wgpu::TextureView>,
     /// FTS: the host's drawing over vello's ([`PostPass`]).
     post_pass: Option<PostPass>,
+    /// FTS: frames asked for ([`FrameGrab`]), each handed the next frame's
+    /// final target before it is presented, then dropped.
+    frame_grabs: Vec<(ResourceId, FrameGrab)>,
 }
 
 impl VelloWindowRenderer {
@@ -232,6 +245,7 @@ impl VelloWindowRenderer {
             texture_handles: FxHashMap::default(),
             texture_views: FxHashMap::default(),
             post_pass: None,
+            frame_grabs: Vec::new(),
         }
     }
 
@@ -252,6 +266,16 @@ impl RenderContext for VelloWindowRenderer {
             return Err(RegisterResourceErrorKind::NotActive.into());
         };
 
+        // FTS: a look at the next frame.
+        let resource = match resource.downcast::<FrameGrab>() {
+            Ok(grab) => {
+                let id = ResourceId::new();
+                self.frame_grabs.push((id, *grab));
+                return Ok(id);
+            }
+            Err(resource) => resource,
+        };
+
         if let Ok(texture) = resource.downcast::<Texture>() {
             let id = ResourceId::new();
             self.texture_views.insert(
@@ -267,6 +291,8 @@ impl RenderContext for VelloWindowRenderer {
     }
 
     fn unregister_resource(&mut self, resource_id: ResourceId) {
+        // FTS: a look not taken yet is dropped.
+        self.frame_grabs.retain(|(id, _)| *id != resource_id);
         let RenderState::Active(active) = &mut self.render_state else {
             return;
         };
@@ -521,6 +547,8 @@ impl WindowRenderer for VelloWindowRenderer {
             active.compositor.clear();
             anyrender::composite::set_supported(false);
         }
+        // FTS: no frame comes while suspended.
+        self.frame_grabs.clear();
         self.render_state = RenderState::Suspended;
     }
 
@@ -648,6 +676,16 @@ impl WindowRenderer for VelloWindowRenderer {
             &self.texture_views,
         );
         timer.record_time("composite");
+        // FTS: the frames asked for, from the final target (page and layers
+        // composited, before the blit to the surface and the present).
+        // Nothing is done here on a frame nobody asked for.
+        for (_id, grab) in self.frame_grabs.drain(..) {
+            grab(
+                render_surface.device(),
+                render_surface.queue(),
+                texture_view.texture(),
+            );
+        }
         drop(texture_view);
 
         if render_surface.maybe_blit_and_present().is_err() {

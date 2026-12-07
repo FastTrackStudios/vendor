@@ -14,7 +14,7 @@ pub use image_renderer::VelloImageRenderer;
 pub use rasterizer::Rasterizer;
 pub use scene::{VelloScenePainter, encode_shared};
 pub use wgpu_context::DeviceHandle;
-pub use window_renderer::{PostPass, VelloRendererOptions, VelloWindowRenderer};
+pub use window_renderer::{FrameGrab, PostPass, VelloRendererOptions, VelloWindowRenderer};
 
 pub use wgpu;
 
