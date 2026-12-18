@@ -23,6 +23,12 @@ FTS changes, carried across upgrades:
 - The wheel's `delta()` is the DOM's convention (positive down and right):
   Blitz carries winit's (positive up and left), which every handler written
   for the web read backwards on real hardware. Not upstream.
+- `handle_ui_event_in_runtime(document, event)`: a UI event handled by a
+  document's Blitz event driver with its listeners run in the current Dioxus
+  runtime, for input that arrives inside the document's own runtime (an
+  agent's pointer taken in on the window's frame, from a task) where the
+  `DioxusDocument` is busy and can't be handed it. Both handlers share
+  `deliver`. Not upstream.
 - Queued mounted events skip an element removed before delivery
   (`try_element_to_node_id`): upstream now clears a removed element's
   mapping, so its `element_to_node_id` would panic there.

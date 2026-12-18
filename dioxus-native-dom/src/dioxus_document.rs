@@ -12,7 +12,7 @@ use blitz_dom::{
 };
 use blitz_traits::events::{BlitzImeEvent, DomEvent, DomEventData, EventState, UiEvent};
 use dioxus_html::{PlatformEventData, set_event_converter};
-use dioxus_vdom::{ElementId, Event, VirtualDom};
+use dioxus_vdom::{ElementId, Event, Runtime, VirtualDom};
 use futures_util::task::noop_waker;
 use std::cell::RefCell;
 use std::future::Future;
@@ -314,6 +314,20 @@ impl EventHandler for DioxusEventHandler<'_> {
             return;
         }
 
+        deliver(&self.vdom.runtime(), chain, event, doc, event_state);
+    }
+}
+
+/// `event` given to the listeners of the nearest element in `chain` that
+/// Dioxus made, run in `runtime`: what both handlers do once an event is
+/// worth delivering.
+fn deliver(
+    runtime: &Rc<Runtime>,
+    chain: &[NodeId],
+    event: &mut DomEvent,
+    doc: &mut dyn Document,
+    event_state: &mut EventState,
+) {
         let event_data = match &event.data {
             DomEventData::PointerMove(mevent)
             | DomEventData::PointerDown(mevent)
@@ -390,7 +404,7 @@ impl EventHandler for DioxusEventHandler<'_> {
             DomEventData::Ime(ime) => composition_event(ime).map_or("composition", |(n, _)| n),
             _ => event.name(),
         };
-        self.vdom.runtime().handle_event(name, dx_event.clone(), id);
+        runtime.handle_event(name, dx_event.clone(), id);
 
         // Update event state
         if !dx_event.default_action_enabled() {
@@ -399,6 +413,45 @@ impl EventHandler for DioxusEventHandler<'_> {
         if !dx_event.propagates() {
             event_state.stop_propagation();
         }
+}
+
+/// FTS: `event` handled by `document` as its window would handle the same
+/// input (hover, press, click and double click, capture, focus, then the
+/// listeners), the listeners run in the Dioxus runtime this is called from.
+/// For input that arrives inside a document's own runtime (an agent's
+/// pointer taken in on the window's frame, from a task), where the
+/// [`DioxusDocument`] is busy running that task and can't be handed the
+/// event. Its changes are rendered on the next poll, as a listener's are.
+/// False outside a Dioxus runtime: nothing was delivered.
+pub fn handle_ui_event_in_runtime(document: &Rc<RefCell<BaseDocument>>, event: UiEvent) -> bool {
+    let Some(runtime) = Runtime::try_current() else {
+        return false;
+    };
+    let mut document = Rc::clone(document);
+    let mut driver = EventDriver::new(&mut document, RuntimeEventHandler { runtime });
+    driver.handle_ui_event(event);
+    drop(driver);
+    if let Ok(mut inner) = document.try_borrow_mut() {
+        crate::events::apply_pending_focus(&mut inner);
+    }
+    true
+}
+
+/// Delivers to the listeners of whichever runtime is current
+/// ([`handle_ui_event_in_runtime`]).
+struct RuntimeEventHandler {
+    runtime: Rc<Runtime>,
+}
+
+impl EventHandler for RuntimeEventHandler {
+    fn handle_event(
+        &mut self,
+        chain: &[NodeId],
+        event: &mut DomEvent,
+        doc: &mut dyn Document,
+        event_state: &mut EventState,
+    ) {
+        deliver(&self.runtime, chain, event, doc, event_state);
     }
 }
 
