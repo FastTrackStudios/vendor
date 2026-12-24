@@ -626,8 +626,12 @@ impl VNode {
             Fragment(nodes) => dom
                 .try_with_mounted_fragment_children(mount, idx, nodes.len(), |child_mounts| {
                     edge.find_map(nodes.len(), |i| {
+                        // Read the child through its own mount: a placement scan above the
+                        // diff's two context frames sees the old fragment here, whose children
+                        // may already have been replaced by mounts of another template.
                         let child_mount = child_mounts[i];
-                        nodes[i].find_element_in_roots(child_mount, dom, target_id, edge)
+                        dom.current_mounted_view(child_mount)?
+                            .find_element_in_roots(child_mount, dom, target_id, edge)
                     })
                 })
                 .flatten(),

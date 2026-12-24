@@ -8,7 +8,7 @@ is now the prelude crate built on it (#6024); this is the crate the old
 `dioxus-core/` vendor dir carried. Patched in through a consumer's
 `[patch."https://github.com/DioxusLabs/dioxus"] dioxus-vdom = …`.
 
-Two changes.
+Three changes.
 
 **1. `src/events.rs`, `Callback::__point_to`:** when a component
 re-renders, `rsx!`'s generated `memoize` points its old event handler at the
@@ -44,6 +44,17 @@ ported. `tests/nested_suspense.rs` drives each shape through the upstream
 renderer oracle; `inner_boundary_resuspends_while_outer_boundary_is_suspended`
 and `nested_boundary_flips_after_navigating_to_a_suspending_page` fail
 without the change. Drop it once upstream walks the chain.
+
+**3. `src/diff/node.rs`, `VNode::dynamic_node_edge_element`:** where new nodes
+go is searched for up the tree, from sibling to sibling. The diff remembers
+the old and new view of two levels only; above them the search read the old
+fragment's children against the mounts of the new ones. If an earlier sibling
+had just been replaced by one of another shape (a component by an empty
+`rsx! {}`), that indexed slots the new mount doesn't have: `index out of
+bounds: the len is 0 but the index is 0` or `component slot` in `src/mount.rs`, and the app
+stops. Each child is now read through its own mount, as
+`resolve_fragment_child_site` already does. Still so upstream at `80d05661`.
+`tests/replaced_sibling.rs` fails without it.
 
 `Cargo.toml` is the upstream one with the workspace-inherited dependencies
 written out (dioxus siblings as git deps at the same rev; benches and upstream's
