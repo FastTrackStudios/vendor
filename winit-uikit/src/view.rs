@@ -691,6 +691,12 @@ impl WinitView {
             mtm,
             text.to_string().chars().flat_map(|c| {
                 let text = smol_str::SmolStr::from_iter([c]);
+                // The keyboard's Return is inserted as a line feed: a key with a name.
+                let key = if matches!(c, '\n' | '\r') {
+                    Key::Named(NamedKey::Enter)
+                } else {
+                    Key::Character(text.clone())
+                };
                 // Emit both press and release events
                 [ElementState::Pressed, ElementState::Released].map(|state| EventWrapper::Window {
                     window_id,
@@ -705,14 +711,14 @@ impl WinitView {
                             state,
                             location: KeyLocation::Standard,
                             repeat: false,
-                            logical_key: Key::Character(text.clone()),
+                            logical_key: key.clone(),
                             physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
                             text_with_all_modifiers: if state == ElementState::Pressed {
                                 Some(text.clone())
                             } else {
                                 None
                             },
-                            key_without_modifiers: Key::Character(text.clone()),
+                            key_without_modifiers: key.clone(),
                         },
                         is_synthetic: false,
                     },

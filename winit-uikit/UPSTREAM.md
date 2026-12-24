@@ -17,3 +17,7 @@ Vendored for one change to `src/app_state.rs`:
   events: two taps seconds apart reached the page 125 ms apart.
 
 Drop this when upstream drains the queue after `proxy_wake_up`.
+
+**Return is a key:** `insertText:` gives the on-screen keyboard's Return as a line
+feed. It is sent as `NamedKey::Enter`, so a field's Enter works (`handle_insert_text`
+in `src/view.rs`); it was `Key::Character("\n")`, which no field takes.
