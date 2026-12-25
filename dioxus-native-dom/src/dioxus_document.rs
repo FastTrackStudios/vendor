@@ -2,7 +2,8 @@
 use crate::NodeId;
 use crate::events::{
     BlitzKeyboardData, NativeCompositionData, NativeConverter, NativeFocusData, NativeFormData,
-    NativePointerData, NativeScrollData, NativeTouchData, NativeWheelData, NodeHandle,
+    NativePointerData, NativeResizeData, NativeScrollData, NativeTouchData, NativeWheelData,
+    NodeHandle,
 };
 use crate::mutation_writer::DioxusState;
 use crate::qual_name;
@@ -11,7 +12,7 @@ use blitz_dom::{
     EventHandler, Node,
 };
 use blitz_traits::events::{BlitzImeEvent, DomEvent, DomEventData, EventState, UiEvent};
-use dioxus_html::{PlatformEventData, set_event_converter};
+use dioxus_html::{PlatformEventData, geometry::PixelsSize, set_event_converter};
 use dioxus_vdom::{ElementId, Event, Runtime, VirtualDom};
 use futures_util::task::noop_waker;
 use std::cell::RefCell;
@@ -206,6 +207,75 @@ impl DioxusDocument {
 
         self.vdom_state.queued_mounted_events = queued_mounted_events;
     }
+
+    /// FTS: what the last layout did to the page's elements is told to them:
+    /// what it brought back to its end is scrolled, and what it gave another
+    /// size is resized. Returns whether any was told.
+    pub(crate) fn flush_layout_events(&mut self) -> bool {
+        let brought_back = self.inner.borrow_mut().take_brought_back();
+        let scrolled = !brought_back.is_empty();
+        for event in brought_back {
+            let handler = DioxusEventHandler {
+                vdom: &mut self.vdom,
+                vdom_state: &mut self.vdom_state,
+            };
+            EventDriver::new(&mut self.inner, handler).handle_dom_event(event);
+        }
+        self.flush_resize_events() || scrolled
+    }
+
+    /// FTS: tell each element with an `onresize` listener the size the last
+    /// layout gave it, if that isn't the size it was last told: what a
+    /// browser's `ResizeObserver` does between layout and paint. Returns
+    /// whether any was told.
+    pub(crate) fn flush_resize_events(&mut self) -> bool {
+        if self.vdom_state.resize_listeners.is_empty() {
+            return false;
+        }
+
+        // The listeners run user code, which may access the document: they
+        // are called once it's no longer borrowed.
+        let mut told = Vec::new();
+        {
+            let inner = self.inner.borrow();
+            self.vdom_state.resize_listeners.retain_mut(|listener| {
+                // Removing an element doesn't remove its listeners one by one.
+                let Some(node) = inner
+                    .get_node(listener.node_id)
+                    .filter(|node| get_dioxus_id(node) == Some(listener.element_id))
+                else {
+                    return false;
+                };
+                let layout = node.final_layout();
+                let content = (
+                    (layout.content_box_width() - layout.scrollbar_size.width).max(0.0),
+                    (layout.content_box_height() - layout.scrollbar_size.height).max(0.0),
+                );
+                if content != listener.told {
+                    listener.told = content;
+                    let data = NativeResizeData {
+                        border_box: PixelsSize::new(
+                            layout.size.width.into(),
+                            layout.size.height.into(),
+                        ),
+                        content_box: PixelsSize::new(content.0.into(), content.1.into()),
+                    };
+                    told.push((listener.element_id, data));
+                }
+                true
+            });
+        }
+
+        let any = !told.is_empty();
+        for (element_id, data) in told {
+            self.vdom.runtime().handle_event(
+                "resize",
+                Event::new(wrap_event_data(data), false),
+                element_id,
+            );
+        }
+        any
+    }
 }
 
 // Implement DocumentLike and required traits for DioxusDocument
@@ -240,6 +310,10 @@ impl Document for DioxusDocument {
         // their own (e.g. JavaScript timers)
         let subdoc_changes = self.inner.borrow_mut().poll_subdocuments(Some(&waker));
 
+        // FTS: for a host that resolves and polls without `layout_done`, and for
+        // a sub-document, whose host's window isn't its own.
+        self.flush_layout_events();
+
         let ready = {
             let fut = self.vdom.wait_for_work();
             let mut pinned_fut = pin!(fut);
@@ -265,6 +339,10 @@ impl Document for DioxusDocument {
         self.sync_text_focus();
 
         true
+    }
+
+    fn layout_done(&mut self) -> bool {
+        self.flush_layout_events()
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
