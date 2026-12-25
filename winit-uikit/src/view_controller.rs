@@ -1,14 +1,19 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, available, define_class, msg_send};
-use objc2_foundation::NSObject;
+use objc2_foundation::{NSObject, NSSet};
 use objc2_ui_kit::{
-    UIDevice, UIInterfaceOrientationMask, UIRectEdge, UIResponder, UIStatusBarStyle,
-    UIUserInterfaceIdiom, UIView, UIViewController,
+    UIDevice, UIInterfaceOrientationMask, UIPress, UIPressesEvent, UIRectEdge, UIResponder,
+    UIStatusBarStyle, UIUserInterfaceIdiom, UIView, UIViewController,
 };
-use tracing::trace_span;
+use tracing::{debug_span, trace_span};
+use winit_core::event::{ElementState, WindowEvent};
+use winit_core::keyboard::ModifiersState;
 
+use crate::app_state::{self, EventWrapper};
+use crate::key::{self, Pressed};
+use crate::window::WinitUIWindow;
 use crate::{ScreenEdge, StatusBarStyle, ValidOrientations, WindowAttributesIos};
 
 pub struct ViewControllerState {
@@ -17,6 +22,9 @@ pub struct ViewControllerState {
     prefers_home_indicator_auto_hidden: Cell<bool>,
     supported_orientations: Cell<UIInterfaceOrientationMask>,
     preferred_screen_edges_deferring_system_gestures: Cell<UIRectEdge>,
+    /// A hardware keyboard's keys held, as they were told to the window.
+    held: RefCell<Vec<Pressed>>,
+    modifiers: Cell<ModifiersState>,
 }
 
 define_class!(
@@ -62,10 +70,92 @@ define_class!(
             let _entered = trace_span!("preferredScreenEdgesDeferringSystemGestures").entered();
             self.ivars().preferred_screen_edges_deferring_system_gestures.get()
         }
+
+        // A hardware keyboard's keys go to the first responder. With no text
+        // field open that is this, which brings no keyboard to the screen.
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let _entered = debug_span!("pressesBegan:withEvent:").entered();
+            // Not passed on, a key isn't typed in the field either.
+            if !self.keys(presses, ElementState::Pressed) {
+                let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
+            }
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let _entered = debug_span!("pressesEnded:withEvent:").entered();
+            self.keys(presses, ElementState::Released);
+            let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let _entered = debug_span!("pressesCancelled:withEvent:").entered();
+            self.keys(presses, ElementState::Released);
+            let _: () =
+                unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
+        }
     }
 );
 
 impl WinitViewController {
+    /// The keys of `presses` told to the window; whether all of them were.
+    /// Those an open text field types are left for it.
+    fn keys(&self, presses: &NSSet<UIPress>, state: ElementState) -> bool {
+        let mtm = MainThreadMarker::new().unwrap();
+        let Some(view) = self.view() else { return false };
+        let Some(window) = view.window().and_then(|window| window.downcast::<WinitUIWindow>().ok())
+        else {
+            return false;
+        };
+        let window_id = window.id();
+        let typing = view.isFirstResponder();
+        let mut all = true;
+        let mut events = Vec::new();
+        for press in presses {
+            let Some(key) = press.key(mtm) else {
+                all = false;
+                continue;
+            };
+            let now = Pressed::of(&key);
+            if self.ivars().modifiers.replace(now.modifiers) != now.modifiers {
+                events.push(WindowEvent::ModifiersChanged(key::told(now.modifiers)));
+            }
+            let mut held = self.ivars().held.borrow_mut();
+            let at = held.iter().position(|held| held.usage == now.usage);
+            // A key let go is the one that was told pressed, though Shift went first.
+            let told = match state {
+                ElementState::Released => at.map(|at| held.swap_remove(at)),
+                ElementState::Pressed if typing && now.typed() => None,
+                ElementState::Pressed => {
+                    if at.is_none() {
+                        held.push(now.clone());
+                    }
+                    Some(now)
+                },
+            };
+            match told {
+                Some(key) => events.push(WindowEvent::KeyboardInput {
+                    device_id: None,
+                    event: key.event(state),
+                    is_synthetic: false,
+                }),
+                None => all = false,
+            }
+        }
+        app_state::handle_nonuser_events(
+            mtm,
+            events.into_iter().map(|event| EventWrapper::Window { window_id, event }),
+        );
+        all
+    }
+
     pub(crate) fn set_prefers_status_bar_hidden(&self, val: bool) {
         self.ivars().prefers_status_bar_hidden.set(val);
         self.setNeedsStatusBarAppearanceUpdate();
@@ -145,6 +235,8 @@ impl WinitViewController {
             prefers_home_indicator_auto_hidden: Cell::new(false),
             supported_orientations: Cell::new(UIInterfaceOrientationMask::All),
             preferred_screen_edges_deferring_system_gestures: Cell::new(UIRectEdge::empty()),
+            held: RefCell::new(Vec::new()),
+            modifiers: Cell::new(ModifiersState::empty()),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
 
