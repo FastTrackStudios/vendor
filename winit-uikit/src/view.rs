@@ -136,6 +136,7 @@ define_class!(
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesBegan:withEvent:").entered();
+            self.take_keys();
             self.handle_touches(touches)
         }
 
@@ -381,6 +382,17 @@ impl WinitView {
         }
 
         this
+    }
+
+    /// A hardware keyboard's keys come here again after something else had
+    /// them: a sheet of the system's, gone.
+    fn take_keys(&self) {
+        if self.isFirstResponder() {
+            return;
+        }
+        if let Some(controller) = self.nextResponder().filter(|next| !next.isFirstResponder()) {
+            controller.becomeFirstResponder();
+        }
     }
 
     fn window(&self) -> Option<Retained<WinitUIWindow>> {
@@ -691,6 +703,12 @@ impl WinitView {
             mtm,
             text.to_string().chars().flat_map(|c| {
                 let text = smol_str::SmolStr::from_iter([c]);
+                // The keyboard's Return is inserted as a line feed: a key with a name.
+                let key = if matches!(c, '\n' | '\r') {
+                    Key::Named(NamedKey::Enter)
+                } else {
+                    Key::Character(text.clone())
+                };
                 // Emit both press and release events
                 [ElementState::Pressed, ElementState::Released].map(|state| EventWrapper::Window {
                     window_id,
@@ -705,14 +723,14 @@ impl WinitView {
                             state,
                             location: KeyLocation::Standard,
                             repeat: false,
-                            logical_key: Key::Character(text.clone()),
+                            logical_key: key.clone(),
                             physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
                             text_with_all_modifiers: if state == ElementState::Pressed {
                                 Some(text.clone())
                             } else {
                                 None
                             },
-                            key_without_modifiers: Key::Character(text.clone()),
+                            key_without_modifiers: key.clone(),
                         },
                         is_synthetic: false,
                     },

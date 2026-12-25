@@ -17,3 +17,14 @@ Vendored for one change to `src/app_state.rs`:
   events: two taps seconds apart reached the page 125 ms apart.
 
 Drop this when upstream drains the queue after `proxy_wake_up`.
+
+**Return is a key:** `insertText:` gives the on-screen keyboard's Return as a line
+feed. It is sent as `NamedKey::Enter`, so a field's Enter works (`handle_insert_text`
+in `src/view.rs`); it was `Key::Character("\n")`, which no field takes.
+
+**A hardware keyboard's keys:** `pressesBegan:` and its fellows (`src/view_controller.rs`,
+`src/key.rs`) are sent as key events with their physical key, and `ModifiersChanged`. Upstream
+sends only what `insertText:` types, which comes while a text field is open. With none open the
+view controller is the first responder: it takes keys and brings up no keyboard. With one open,
+what it types still comes by `insertText:`, and only the other keys (arrows, Escape, shortcuts)
+come as presses. A key held doesn't repeat: UIKit sends one press.
