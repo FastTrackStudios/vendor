@@ -402,6 +402,8 @@ impl Inner {
             ImeRequest::Disable => {
                 *current_caps = None;
                 self.view.resignFirstResponder();
+                // A hardware keyboard's keys, with no field open.
+                self.view_controller.becomeFirstResponder();
             },
             _ => return Err(ImeRequestError::NotSupported),
         }
@@ -546,6 +548,7 @@ impl Window {
         let view_controller = WinitViewController::new(mtm, &ios_attributes, &view);
         let window = WinitUIWindow::new(mtm, &window_attributes, frame, &view_controller);
         window.makeKeyAndVisible();
+        view_controller.becomeFirstResponder();
 
         let inner = Inner {
             window,

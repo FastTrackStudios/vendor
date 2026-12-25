@@ -136,6 +136,7 @@ define_class!(
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesBegan:withEvent:").entered();
+            self.take_keys();
             self.handle_touches(touches)
         }
 
@@ -381,6 +382,17 @@ impl WinitView {
         }
 
         this
+    }
+
+    /// A hardware keyboard's keys come here again after something else had
+    /// them: a sheet of the system's, gone.
+    fn take_keys(&self) {
+        if self.isFirstResponder() {
+            return;
+        }
+        if let Some(controller) = self.nextResponder().filter(|next| !next.isFirstResponder()) {
+            controller.becomeFirstResponder();
+        }
     }
 
     fn window(&self) -> Option<Retained<WinitUIWindow>> {
