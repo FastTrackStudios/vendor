@@ -29,6 +29,11 @@ FTS changes, carried across upgrades:
   agent's pointer taken in on the window's frame, from a task) where the
   `DioxusDocument` is busy and can't be handed it. Both handlers share
   `deliver`. Not upstream.
+- `onresize`, as a `ResizeObserver` tells it: between layout and paint
+  (`Document::layout_done`, FTS Blitz fork #17; at the next poll for a host
+  without it) every element with the listener is told its content and border
+  box when they changed. A scroller the layout left past its end is brought
+  back by Blitz, and its `scroll` event delivered here. Not upstream.
 - Queued mounted events skip an element removed before delivery
   (`try_element_to_node_id`): upstream now clears a removed element's
   mapping, so its `element_to_node_id` would panic there.
