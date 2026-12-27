@@ -208,6 +208,7 @@ pub struct VelloWindowRenderer {
     window_handle: Option<Arc<dyn WindowHandle>>,
 
     wgpu_context: WGPUContext,
+    prepared: Option<VelloRenderer>,
     scene: VelloScene,
     config: VelloRendererOptions,
 
@@ -222,7 +223,36 @@ pub struct VelloWindowRenderer {
     frame_grabs: Vec<(ResourceId, FrameGrab)>,
 }
 
+#[cfg(target_os = "linux")]
+thread_local! {
+    static PREPARING: std::cell::Cell<Option<std::thread::JoinHandle<Option<(WGPUContext, VelloRenderer)>>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl VelloWindowRenderer {
+    /// Start the default device and shaders while the host loads its document.
+    /// The next default renderer on this thread checks the adapter against
+    /// its actual surface. No window is made and nothing persists across runs.
+    #[cfg(target_os = "linux")]
+    pub fn prepare() {
+        PREPARING.with(|slot| {
+            let job = slot.take().or_else(|| {
+                std::thread::Builder::new()
+                    .name("window GPU".into())
+                    .spawn(|| {
+                        let mut context = build_wgpu_context(&VelloRendererOptions::new());
+                        let handle = pollster::block_on(context.create_device_handle(None)).ok()?;
+                        let renderer =
+                            VelloRenderer::new(&handle.device, renderer_options(None)).ok()?;
+                        context.device_pool.push(handle);
+                        Some((context, renderer))
+                    })
+                    .ok()
+            });
+            slot.set(job);
+        });
+    }
+
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::with_options(VelloRendererOptions::default())
@@ -236,9 +266,28 @@ impl VelloWindowRenderer {
 
     pub fn with_options(config: impl Into<VelloRendererOptions>) -> Self {
         let config = config.into();
+        #[cfg(target_os = "linux")]
+        if config.features.is_none()
+            && config.limits.is_none()
+            && config.pipeline_cache.is_none()
+            && let Some(job) = PREPARING.take()
+            && let Ok(Some((context, renderer))) = job.join()
+        {
+            return Self::suspended(config, context, Some(renderer));
+        }
+        let context = build_wgpu_context(&config);
+        Self::suspended(config, context, None)
+    }
+
+    fn suspended(
+        config: VelloRendererOptions,
+        wgpu_context: WGPUContext,
+        prepared: Option<VelloRenderer>,
+    ) -> Self {
         Self {
             render_state: RenderState::Suspended,
-            wgpu_context: build_wgpu_context(&config),
+            wgpu_context,
+            prepared,
             config,
             window_handle: None,
             scene: VelloScene::new(),
@@ -315,6 +364,15 @@ impl RenderContext for VelloWindowRenderer {
     }
 }
 
+fn renderer_options(pipeline_cache: Option<PipelineCache>) -> RendererOptions {
+    RendererOptions {
+        antialiasing_support: AaSupport::all(),
+        use_cpu: false,
+        num_init_threads: DEFAULT_THREADS,
+        pipeline_cache,
+    }
+}
+
 fn build_wgpu_context(config: &VelloRendererOptions) -> WGPUContext {
     let features =
         config.features.unwrap_or_default() | Features::CLEAR_TEXTURE | Features::PIPELINE_CACHE;
@@ -385,6 +443,13 @@ impl WindowRenderer for VelloWindowRenderer {
             .wgpu_context
             .find_compatible_device_handle(Some(&surface));
 
+        // A prepared context only has the speculative device. Retain its
+        // renderer iff that very device can present to this window. The
+        // active device goes into the pool once in complete_resume.
+        let prepared = self.prepared.take().and_then(|renderer| {
+            self.wgpu_context.device_pool.clear();
+            existing_device_handle.as_ref().map(|_| renderer)
+        });
         spawn_init(async move {
             let device_handle = match existing_device_handle {
                 Some(device_handle) => device_handle,
@@ -495,17 +560,10 @@ impl WindowRenderer for VelloWindowRenderer {
             )
             .expect("Error creating SurfaceRenderer");
 
-            let renderer = VelloRenderer::new(
-                render_surface.device(),
-                RendererOptions {
-                    antialiasing_support: AaSupport::all(),
-                    use_cpu: false,
-                    num_init_threads: DEFAULT_THREADS,
-                    pipeline_cache,
-                },
-            )
-            .unwrap();
-
+            let renderer = prepared.unwrap_or_else(|| {
+                VelloRenderer::new(render_surface.device(), renderer_options(pipeline_cache))
+                    .unwrap()
+            });
             let compositor = Compositor::new(render_surface.device());
             let _ = sender.send(InitOutput {
                 active: ActiveRenderState {
