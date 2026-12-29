@@ -82,3 +82,10 @@ before the blit to the surface and the present. app-shell-native's shots read
 it back so `studio look` gets the presented frame, GPU widgets included.
 Nothing runs on a frame nobody asked for. Same hook as app-shell's
 `patches/anyrender_vello` (FastTrackStudios/app-shell `b6b6b07f`).
+
+## A layer that is all post pass
+
+`Rasterizer::render` with a post pass and a scene that paints nothing clears
+the texture and runs the pass alone (`src/rasterizer.rs`, `FTS: nothing
+painted`): vello's passes over an empty scene cost a small layer as much as a
+picture does, sixty times a second for a mixer's meters.
