@@ -38,6 +38,10 @@ FTS changes, carried across upgrades:
   as it loses the keyboard and on Enter, if it says something else than
   before; a checkbox's or a radio button's right after its `input`. Without
   it a page's `onchange` was silently never called. Not upstream.
+- Buttons click as in a browser: their words can't be selected (`BUTTONS`, a
+  base style sheet beside Blitz's own), or a press that slipped more than 2 px
+  was taken for a selection and sent no click; and a control that is switched
+  off (`disabled`) gets no click and passes none on. Not upstream.
 - Queued mounted events skip an element removed before delivery
   (`try_element_to_node_id`): upstream now clears a removed element's
   mapping, so its `element_to_node_id` would panic there.

@@ -9,7 +9,7 @@ use crate::mutation_writer::DioxusState;
 use crate::qual_name;
 use blitz_dom::{
     Attribute, BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver,
-    EventHandler, Node,
+    EventHandler, Node, UserAgentStylesheet,
 };
 use blitz_traits::events::{BlitzImeEvent, DomEvent, DomEventData, EventState, UiEvent};
 use dioxus_html::{PlatformEventData, geometry::PixelsSize, set_event_converter};
@@ -22,6 +22,12 @@ use std::pin::pin;
 use std::sync::LazyLock;
 use std::task::{Context as TaskContext, Waker};
 use std::{any::Any, rc::Rc};
+
+/// FTS: a button's words can't be selected, as in a browser. Blitz takes a
+/// press that moves more than 2 px over text for a selection and sends no
+/// click for it: a button pressed with a hand that slipped did nothing.
+static BUTTONS: LazyLock<UserAgentStylesheet> =
+    LazyLock::new(|| UserAgentStylesheet::parse("button, button * { user-select: none; }"));
 
 fn wrap_event_data<T: Any>(value: T) -> Rc<dyn Any> {
     Rc::new(PlatformEventData::new(Box::new(value)))
@@ -94,6 +100,7 @@ impl DioxusDocument {
                 .base_url
                 .unwrap_or_else(|| String::from("dioxus://index.html")),
         );
+        config.ua_stylesheets.push(BUTTONS.clone());
         let mut doc = BaseDocument::new(config);
 
         // Create some minimal HTML to render the app into.
@@ -402,6 +409,13 @@ fn deliver_with_change(
     event_state: &mut EventState,
     heard: bool,
 ) {
+    if matches!(
+        event.data,
+        DomEventData::Click(_) | DomEventData::DoubleClick(_)
+    ) && disabled(chain, doc)
+    {
+        return;
+    }
     if let Some(value) = crate::change::before(event, doc) {
         tell_change(runtime, event.target, value, doc);
     }
@@ -413,6 +427,25 @@ fn deliver_with_change(
     {
         tell_change(runtime, event.target, value, doc);
     }
+}
+
+/// FTS: whether `chain` (from what was pressed outwards) is in a control that
+/// is switched off. A browser clicks neither it nor what is round it; Blitz
+/// only leaves out what the control itself would do.
+fn disabled(chain: &[NodeId], doc: &dyn Document) -> bool {
+    let doc = doc.inner();
+    chain.iter().any(|node| {
+        let Some(data) = doc.get_node(*node).and_then(|node| node.element_data()) else {
+            return false;
+        };
+        matches!(
+            &*data.name.local,
+            "button" | "input" | "select" | "textarea"
+        ) && data
+            .attrs
+            .iter()
+            .any(|attr| *attr.name.local == *"disabled")
+    })
 }
 
 /// `value` told to the `change` listeners of `node` and round it.
