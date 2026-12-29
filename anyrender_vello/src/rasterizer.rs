@@ -145,6 +145,24 @@ impl Rasterizer {
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             self.target = Some((texture, view, size));
         }
+        // FTS: nothing painted, all of it the post pass's (a mixer's meters):
+        // cleared for it, with none of vello's passes over an empty scene.
+        if scene.commands.is_empty()
+            && scene.shared.is_empty()
+            && let Some(pass) = &mut self.post_pass
+        {
+            let (texture, view, _) = self.target.as_ref()?;
+            let DeviceHandle { device, queue, .. } = &self.device_handle;
+            clear(device, queue, view);
+            pass(
+                device,
+                queue,
+                view,
+                wgpu::TextureFormat::Rgba8Unorm,
+                size,
+            );
+            return Some((texture.clone(), fresh));
+        }
         let mut renderer = self.renderer.borrow_mut();
         {
             let mut painter = VelloScenePainter {
@@ -180,6 +198,30 @@ impl Rasterizer {
         }
         Some((texture.clone(), fresh))
     }
+}
+
+/// Nothing left of what `view` held.
+fn clear(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("anyrender rasterizer"),
+    });
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("anyrender rasterizer"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    queue.submit([encoder.finish()]);
 }
 
 impl RenderContext for Rasterizer {
