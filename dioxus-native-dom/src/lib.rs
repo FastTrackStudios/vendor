@@ -9,6 +9,7 @@
 //!  - `menu`: Enables the [`muda`](https://docs.rs/muda/latest/muda/) menubar.
 //!  - `tracing`: Enables tracing support.
 
+mod change;
 mod dioxus_document;
 mod events;
 mod mutation_buffer;

@@ -387,12 +387,49 @@ impl EventHandler for DioxusEventHandler<'_> {
         // As an optimisation we maintain a count of the total number event handlers of a given type
         // If this count is zero then we can skip handling that kind of event entirely.
         let event_kind_idx = event.data.discriminant() as usize;
-        let event_kind_count = self.vdom_state.event_handler_counts[event_kind_idx];
-        if event_kind_count == 0 {
-            return;
-        }
+        let heard = self.vdom_state.event_handler_counts[event_kind_idx] > 0;
+        deliver_with_change(&self.vdom.runtime(), chain, event, doc, event_state, heard);
+    }
+}
 
-        deliver(&self.vdom.runtime(), chain, event, doc, event_state);
+/// FTS: [`deliver`], if anything listens (`heard`), and the `change` event
+/// that goes with it (change.rs), which Blitz doesn't have.
+fn deliver_with_change(
+    runtime: &Rc<Runtime>,
+    chain: &[NodeId],
+    event: &mut DomEvent,
+    doc: &mut dyn Document,
+    event_state: &mut EventState,
+    heard: bool,
+) {
+    if let Some(value) = crate::change::before(event, doc) {
+        tell_change(runtime, event.target, value, doc);
+    }
+    if heard {
+        deliver(runtime, chain, event, doc, event_state);
+    }
+    if !event_state.is_cancelled()
+        && let Some(value) = crate::change::after(event, doc)
+    {
+        tell_change(runtime, event.target, value, doc);
+    }
+}
+
+/// `value` told to the `change` listeners of `node` and round it.
+fn tell_change(runtime: &Rc<Runtime>, node: NodeId, value: String, doc: &dyn Document) {
+    let id = {
+        let doc = doc.inner();
+        let chain = doc.node_chain(node);
+        chain
+            .iter()
+            .find_map(|node| doc.get_node(*node).and_then(get_dioxus_id))
+    };
+    if let Some(id) = id {
+        let data = wrap_event_data(NativeFormData {
+            value,
+            values: vec![],
+        });
+        runtime.handle_event("change", Event::new(data, true), id);
     }
 }
 
@@ -529,7 +566,7 @@ impl EventHandler for RuntimeEventHandler {
         doc: &mut dyn Document,
         event_state: &mut EventState,
     ) {
-        deliver(&self.runtime, chain, event, doc, event_state);
+        deliver_with_change(&self.runtime, chain, event, doc, event_state, true);
     }
 }
 
